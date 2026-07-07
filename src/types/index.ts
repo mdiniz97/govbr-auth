@@ -128,3 +128,121 @@ export interface ConfiabilidadeSelo {
   /** Last update date / Data da última atualização */
   dataAtualizacao: string;
 }
+
+/**
+ * Power of attorney status
+ * Situação da procuração eletrônica
+ */
+export type ProcuracaoStatus =
+  | 'ACTIVE'
+  | 'CANCELED'
+  | 'CANCELED_BY_ACCOUNT_LOCK'
+  | 'CANCELED_BY_ACCOUNT_REMOVAL'
+  | 'CANCELED_BY_ACCOUNT_REREGISTER'
+  | 'EXPIRED'
+  | 'RENOUNCED'
+  | 'REVOKED';
+
+/**
+ * Account (grantor or agent) referenced by a power of attorney
+ * Conta (outorgante ou procurador) referenciada por uma procuração
+ */
+export interface ProcuracaoConta {
+  /** Account identifier / Identificador da conta */
+  id: string;
+  /** Person's full name / Nome completo da pessoa */
+  name: string;
+  /** Person's address / Endereço da pessoa */
+  address?: string;
+}
+
+/**
+ * Service covered by a power of attorney
+ * Serviço coberto por uma procuração
+ */
+export interface ProcuracaoServico {
+  /** Client system identifier / Identificador do sistema cliente */
+  clientId: string;
+  /** Service numeric code / Código numérico do serviço */
+  serviceId: number;
+  /** Service name / Nome do serviço */
+  serviceName?: string;
+}
+
+/**
+ * Electronic power of attorney (Procuração Eletrônica GOV.BR)
+ * Procuração Eletrônica GOV.BR
+ */
+export interface Procuracao {
+  /** Power of attorney ID / ID da procuração */
+  id: number;
+  /** Grantor (who delegates) / Outorgante (quem delega poderes) */
+  grantorAccount: ProcuracaoConta;
+  /** Agent (who represents) / Procurador (quem recebe poderes) */
+  agentAccount: ProcuracaoConta;
+  /** Creation date in UTC / Data de criação em UTC */
+  createdAtUtc: string;
+  /** Expiration date in UTC / Data de expiração em UTC */
+  expiresAtUtc: string;
+  /** Revocation date in UTC, if revoked / Data de revogação em UTC, se revogada */
+  revokedAtUtc: string | null;
+  /** Renouncement date in UTC, if renounced / Data de renúncia em UTC, se renunciada */
+  renouncedAtUtc: string | null;
+  /** Cancellation date in UTC, if canceled / Data de cancelamento em UTC, se cancelada */
+  canceledAtUtc: string | null;
+  /** Current status / Situação atual */
+  status: ProcuracaoStatus;
+  /** Date of the current status in UTC / Data da situação atual em UTC */
+  statusAtUtc?: string;
+  /** Services usable with this power of attorney / Serviços utilizáveis com esta procuração */
+  services: ProcuracaoServico[];
+}
+
+/**
+ * Filters for querying powers of attorney
+ * Filtros para consulta de procurações
+ */
+export interface GetProcuracoesFilters {
+  /** Grantor's CPF / CPF do outorgante */
+  outorgante?: string;
+  /** Agent's CPF / CPF do procurador */
+  procurador?: string;
+  /** Client system identifier (must match the token's aud claim) / Identificador do sistema cliente (deve coincidir com o claim aud do token) */
+  clientId?: string;
+  /** Status filter, e.g. "ativo" / Filtro de situação, ex: "ativo" */
+  situacao?: string;
+}
+
+/**
+ * Response of the powers of attorney query
+ * Resposta da consulta de procurações
+ */
+export interface GetProcuracoesResponse {
+  /** Powers of attorney found / Procurações encontradas */
+  poas: Procuracao[];
+}
+
+/**
+ * Access history entry for a power of attorney usage.
+ * Registering usage is MANDATORY per GOV.BR documentation.
+ *
+ * Registro de histórico de acesso de uso de procuração.
+ * O registro de uso é OBRIGATÓRIO conforme documentação do GOV.BR.
+ */
+export interface ProcuracaoHistoricoAcesso {
+  /** Client system identifier (must match the token's aud claim) / Identificador do sistema cliente (deve coincidir com o claim aud do token) */
+  clientId: string;
+  /** Service numeric code / Código numérico do serviço */
+  serviceId: number;
+  /** Event timestamp, e.g. "2023-10-05T10:11:47.000" / Data e hora do evento, ex: "2023-10-05T10:11:47.000" */
+  instanteEvento: string;
+}
+
+/**
+ * Response of the access history registration
+ * Resposta do registro de histórico de acesso
+ */
+export interface ProcuracaoHistoricoAcessoResponse {
+  /** Generated history entry ID / ID do registro de histórico gerado */
+  id: number;
+}

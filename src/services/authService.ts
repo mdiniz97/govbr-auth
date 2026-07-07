@@ -17,6 +17,10 @@ import type {
   UserInfo,
   ConfiabilidadeNivel,
   ConfiabilidadeSelo,
+  GetProcuracoesFilters,
+  GetProcuracoesResponse,
+  ProcuracaoHistoricoAcesso,
+  ProcuracaoHistoricoAcessoResponse,
   Environment
 } from '../types';
 
@@ -267,6 +271,82 @@ export class AuthService {
         Authorization: `Bearer ${accessToken}`
       }
     });
+
+    return response.data;
+  }
+
+  /**
+   * Retrieves the powers of attorney (Procuração Eletrônica) in which the
+   * authenticated user is the agent. Requires the access token scope
+   * poav2_retrievePoasByAgentAccountIdAndGrantorAccountIdAndClientIdAndIsActive_agent.
+   *
+   * Consulta as procurações eletrônicas nas quais o usuário autenticado é o
+   * procurador. Requer o escopo
+   * poav2_retrievePoasByAgentAccountIdAndGrantorAccountIdAndClientIdAndIsActive_agent
+   * no token de acesso.
+   *
+   * @param accessToken - Valid access token / Token de acesso válido
+   * @param filters - Query filters / Filtros de consulta
+   * @returns Promise with powers of attorney / Promise com as procurações
+   */
+  public async getProcuracoes(
+    accessToken: string,
+    filters: GetProcuracoesFilters = {}
+  ): Promise<GetProcuracoesResponse> {
+    const params: Record<string, string> = {};
+    if (filters.outorgante) {
+      params['filtrar-por-outorgante'] = filters.outorgante;
+    }
+    if (filters.procurador) {
+      params['filtrar-por-procurador'] = filters.procurador;
+    }
+    if (filters.clientId) {
+      params['filtrar-por-clientid'] = filters.clientId;
+    }
+    if (filters.situacao) {
+      params['filtrar-por-situacao'] = filters.situacao;
+    }
+
+    const response: AxiosResponse<GetProcuracoesResponse> =
+      await this.client.get<GetProcuracoesResponse>(`${this.endpoints.procuracoes}/procuracoes`, {
+        params,
+        headers: {
+          Authorization: `Bearer ${accessToken}`
+        }
+      });
+
+    return response.data;
+  }
+
+  /**
+   * Registers an access history entry for a power of attorney usage.
+   * Registering usage is MANDATORY per GOV.BR documentation. Requires the
+   * access token scope poav2_createPoaAccessHistory_agent.
+   *
+   * Registra um histórico de acesso de uso de procuração. O registro de uso é
+   * OBRIGATÓRIO conforme documentação do GOV.BR. Requer o escopo
+   * poav2_createPoaAccessHistory_agent no token de acesso.
+   *
+   * @param accessToken - Valid access token / Token de acesso válido
+   * @param poaId - Power of attorney ID / ID da procuração
+   * @param historico - Access history entry / Registro de histórico de acesso
+   * @returns Promise with the created history ID / Promise com o ID do histórico criado
+   */
+  public async registrarAcessoProcuracao(
+    accessToken: string,
+    poaId: number | string,
+    historico: ProcuracaoHistoricoAcesso
+  ): Promise<ProcuracaoHistoricoAcessoResponse> {
+    const response: AxiosResponse<ProcuracaoHistoricoAcessoResponse> =
+      await this.client.post<ProcuracaoHistoricoAcessoResponse>(
+        `${this.endpoints.procuracoes}/procuracoes/${poaId}/historico-acessos`,
+        { poaAccessHistory: historico },
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`
+          }
+        }
+      );
 
     return response.data;
   }

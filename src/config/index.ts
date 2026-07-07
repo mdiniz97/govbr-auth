@@ -6,14 +6,16 @@ export const ENDPOINTS = {
     token: 'https://sso.staging.acesso.gov.br/token',
     userinfo: 'https://sso.staging.acesso.gov.br/userinfo',
     logout: 'https://sso.staging.acesso.gov.br/logout',
-    confiabilidades: 'https://api.staging.acesso.gov.br/confiabilidades/v3'
+    confiabilidades: 'https://api.staging.acesso.gov.br/confiabilidades/v3',
+    procuracoes: 'https://api.staging.acesso.gov.br/procuracoes/v2'
   },
   production: {
     authorize: 'https://sso.acesso.gov.br/authorize',
     token: 'https://sso.acesso.gov.br/token',
     userinfo: 'https://sso.acesso.gov.br/userinfo',
     logout: 'https://sso.acesso.gov.br/logout',
-    confiabilidades: 'https://api.acesso.gov.br/confiabilidades/v3'
+    confiabilidades: 'https://api.acesso.gov.br/confiabilidades/v3',
+    procuracoes: 'https://api.acesso.gov.br/procuracoes/v2'
   }
 } as const;
 
