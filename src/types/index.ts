@@ -39,6 +39,33 @@ export interface AuthorizeParams {
 }
 
 /**
+ * Result of the authorization URL generation, including the values that must
+ * be persisted (e.g. in session) to complete and validate the OAuth flow
+ * State MUST be validated on callback and codeVerifier is required by getTokens
+ *
+ * Resultado da geração da URL de autorização, incluindo os valores que devem
+ * ser persistidos (ex: em sessão) para completar e validar o fluxo OAuth
+ * O state DEVE ser validado no callback e o codeVerifier é exigido pelo getTokens
+ */
+export interface AuthorizationRequest {
+  /** Authorization URL to redirect the user to / URL de autorização para redirecionar o usuário */
+  url: string;
+  /** State used in the request — validate it on callback / State usado na requisição — valide-o no callback */
+  state: string;
+  /** Nonce used in the request / Nonce usado na requisição */
+  nonce: string;
+  /**
+   * PKCE code verifier — pass it to getTokens. Undefined when a custom
+   * codeChallenge was provided via params.
+   * Verificador de código PKCE — passe-o ao getTokens. Undefined quando um
+   * codeChallenge customizado foi fornecido via params.
+   */
+  codeVerifier?: string;
+  /** PKCE code challenge embedded in the URL / Desafio de código PKCE embutido na URL */
+  codeChallenge: string;
+}
+
+/**
  * Token response from GOV.BR
  * Resposta de tokens do GOV.BR
  */

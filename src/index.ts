@@ -6,5 +6,6 @@ export {
   generateState,
   generateCodeVerifier,
   generateCodeChallenge,
-  base64URLEncode
+  base64URLEncode,
+  base64Encode
 } from './utils';

@@ -7,11 +7,12 @@ import {
   generateState,
   generateCodeVerifier,
   generateCodeChallenge,
-  base64URLEncode
+  base64Encode
 } from '../utils';
 import type {
   GovBRConfig,
   AuthorizeParams,
+  AuthorizationRequest,
   TokenResponse,
   UserInfo,
   ConfiabilidadeNivel,
@@ -20,11 +21,56 @@ import type {
 } from '../types';
 
 /**
+ * Configuration with defaults applied.
+ * Configuração com valores padrão aplicados.
+ */
+interface ResolvedGovBRConfig {
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  environment: Environment;
+  scopes: readonly string[];
+}
+
+/**
+ * Extracts a human-readable message from GOV.BR error responses, which use
+ * either the OAuth format ({ error, error_description }) or the API format
+ * ({ errors: [{ status, code, title }] }).
+ *
+ * Extrai uma mensagem legível das respostas de erro do GOV.BR, que usam
+ * o formato OAuth ({ error, error_description }) ou o formato de API
+ * ({ errors: [{ status, code, title }] }).
+ */
+function extractApiErrorMessage(data: unknown): string | undefined {
+  if (typeof data !== 'object' || data === null) {
+    return undefined;
+  }
+
+  const body = data as { error_description?: unknown; errors?: unknown };
+
+  if (typeof body.error_description === 'string') {
+    return body.error_description;
+  }
+
+  if (Array.isArray(body.errors)) {
+    const first: unknown = body.errors[0];
+    if (typeof first === 'object' && first !== null) {
+      const title = (first as { title?: unknown }).title;
+      if (typeof title === 'string') {
+        return title;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/**
  * Core service for handling GOV.BR authentication and authorization.
  * Serviço principal para gerenciamento de autenticação e autorização do GOV.BR.
  */
 export class AuthService {
-  private readonly config: Required<GovBRConfig>;
+  private readonly config: ResolvedGovBRConfig;
   private readonly endpoints: (typeof ENDPOINTS)[Environment];
   private readonly client: AxiosInstance;
 
@@ -42,10 +88,12 @@ export class AuthService {
     }
 
     this.config = {
-      ...config,
-      environment: config.environment || 'production',
-      scopes: config.scopes || DEFAULT_SCOPES
-    } as Required<GovBRConfig>;
+      clientId: config.clientId,
+      clientSecret: config.clientSecret,
+      redirectUri: config.redirectUri,
+      environment: config.environment ?? 'production',
+      scopes: config.scopes ?? DEFAULT_SCOPES
+    };
 
     this.endpoints = ENDPOINTS[this.config.environment];
     this.client = axios.create({
@@ -67,9 +115,11 @@ export class AuthService {
   private setupAxiosInterceptors(): void {
     this.client.interceptors.response.use(
       (response) => response,
-      (error) => {
+      (error: unknown) => {
         if (axios.isAxiosError(error)) {
-          throw new GovBRAuthError(error.message, 'API_ERROR', error.response?.status, error);
+          const data: unknown = error.response?.data;
+          const message = extractApiErrorMessage(data) ?? error.message;
+          throw new GovBRAuthError(message, 'API_ERROR', error.response?.status, error, data);
         }
         throw error;
       }
@@ -77,28 +127,49 @@ export class AuthService {
   }
 
   /**
-   * Generates the authorization URL for the OAuth flow.
-   * Gera a URL de autorização para o fluxo OAuth.
+   * Generates the authorization URL for the OAuth flow, along with the
+   * values that must be persisted (e.g. in session) to complete it:
+   * state (MUST be validated on callback, per GOV.BR documentation),
+   * nonce and the PKCE codeVerifier (required by getTokens).
+   *
+   * Gera a URL de autorização para o fluxo OAuth, junto com os valores
+   * que devem ser persistidos (ex: em sessão) para completá-lo:
+   * state (DEVE ser validado no callback, conforme documentação do GOV.BR),
+   * nonce e o codeVerifier do PKCE (exigido pelo getTokens).
    *
    * @param params - Optional authorization parameters / Parâmetros opcionais de autorização
-   * @returns Authorization URL string / String da URL de autorização
+   * @returns Authorization request data / Dados da requisição de autorização
    */
-  public generateAuthorizationUrl(params: AuthorizeParams = {}): string {
-    const codeVerifier = generateCodeVerifier();
-    const codeChallenge = generateCodeChallenge(codeVerifier);
+  public generateAuthorizationUrl(params: AuthorizeParams = {}): AuthorizationRequest {
+    const state = params.state || generateState();
+    const nonce = params.nonce || generateNonce();
+
+    let codeVerifier: string | undefined;
+    let codeChallenge = params.codeChallenge;
+
+    if (!codeChallenge) {
+      codeVerifier = generateCodeVerifier();
+      codeChallenge = generateCodeChallenge(codeVerifier);
+    }
 
     const queryParams = new URLSearchParams({
       response_type: params.responseType || 'code',
       client_id: this.config.clientId,
       scope: this.config.scopes.join(' '),
       redirect_uri: this.config.redirectUri,
-      nonce: params.nonce || generateNonce(),
-      state: params.state || generateState(),
-      code_challenge: params.codeChallenge || codeChallenge,
+      nonce,
+      state,
+      code_challenge: codeChallenge,
       code_challenge_method: params.codeChallengeMethod || 'S256'
     });
 
-    return `${this.endpoints.authorize}?${queryParams.toString()}`;
+    return {
+      url: `${this.endpoints.authorize}?${queryParams.toString()}`,
+      state,
+      nonce,
+      codeVerifier,
+      codeChallenge
+    };
   }
 
   /**
@@ -106,11 +177,12 @@ export class AuthService {
    * Troca o código de autorização por tokens de acesso.
    *
    * @param code - Authorization code from callback / Código de autorização do callback
-   * @param codeVerifier - PKCE code verifier / Verificador de código PKCE
+   * @param codeVerifier - PKCE code verifier returned by generateAuthorizationUrl
+   *                       Verificador de código PKCE retornado por generateAuthorizationUrl
    * @returns Promise with token response / Promise com resposta dos tokens
    */
   public async getTokens(code: string, codeVerifier: string): Promise<TokenResponse> {
-    const basicAuth = base64URLEncode(`${this.config.clientId}:${this.config.clientSecret}`);
+    const basicAuth = base64Encode(`${this.config.clientId}:${this.config.clientSecret}`);
 
     const response: AxiosResponse<TokenResponse> = await this.client.post<TokenResponse>(
       this.endpoints.token,
