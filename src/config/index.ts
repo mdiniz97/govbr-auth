@@ -17,6 +17,16 @@ export const ENDPOINTS = {
   }
 } as const;
 
-export const DEFAULT_SCOPES = ['openid', 'email', 'profile', 'govbr_confiabilidades'] as const;
+/**
+ * Default scopes per GOV.BR integration guide (roteiro técnico):
+ * openid+email+profile+govbr_confiabilidades+govbr_confiabilidades_idtoken
+ */
+export const DEFAULT_SCOPES = [
+  'openid',
+  'email',
+  'profile',
+  'govbr_confiabilidades',
+  'govbr_confiabilidades_idtoken'
+] as const;
 
-export type Endpoints = typeof ENDPOINTS[Environment];
+export type Endpoints = (typeof ENDPOINTS)[Environment];
