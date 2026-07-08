@@ -14,6 +14,7 @@ Uma biblioteca em TypeScript/JavaScript para integração com os serviços de au
 - 🌐 Suporte a ambientes de homologação e produção
 - 🔄 Gerenciamento completo do fluxo OAuth 2.0 e OpenID Connect
 - 🌟 Níveis de confiabilidade e selos
+- 📜 Procuração Eletrônica (consulta e registro de acessos)
 - 📡 Gerenciamento de requisições com Axios
 
 ## 📦 Instalação
@@ -37,11 +38,11 @@ const auth = new GovBRAuth({
   environment: 'staging' // ou 'production'
 });
 
-// 1. Gerar URL de autorização e redirecionar o usuário
-const authUrl = auth.generateAuthorizationUrl();
-// Redirecionar para authUrl
+// 1. Gerar URL de autorização
+const { url, state, codeVerifier } = auth.generateAuthorizationUrl();
+// Persistir state e codeVerifier (ex: na sessão) e redirecionar o usuário para url
 
-// 2. No callback, trocar o código por tokens
+// 2. No callback, validar o state recebido (proteção CSRF) e trocar o código por tokens
 const tokens = await auth.getTokens(code, codeVerifier);
 
 // 3. Obter informações do usuário
@@ -88,24 +89,26 @@ const auth = new GovBRAuth({
 
 ##### `generateAuthorizationUrl()`
 
-Gera a URL de autorização para iniciar o fluxo de login.
+Gera a URL de autorização e os valores que devem ser persistidos (ex: na sessão) para completar o fluxo: `state` (validação obrigatória no callback, conforme documentação do GOV.BR), `nonce` e `codeVerifier` (PKCE, exigido pelo `getTokens`).
 
 ```typescript
 // Uso básico
-const url = auth.generateAuthorizationUrl();
+const { url, state, nonce, codeVerifier, codeChallenge } = auth.generateAuthorizationUrl();
 
 // Com parâmetros personalizados
-const url = auth.generateAuthorizationUrl({
+const request = auth.generateAuthorizationUrl({
   state: 'estado-personalizado',
   nonce: 'nonce-personalizado'
 });
 
 // Exemplo de uso com Express
 app.get('/login', (req, res) => {
-  const state = generateState();
-  req.session.state = state;
+  const { url, state, codeVerifier } = auth.generateAuthorizationUrl();
 
-  const url = auth.generateAuthorizationUrl({ state });
+  // Persistir para validar/completar o fluxo no callback
+  req.session.state = state;
+  req.session.codeVerifier = codeVerifier;
+
   res.redirect(url);
 });
 ```
@@ -117,8 +120,13 @@ Troca o código de autorização por tokens de acesso.
 ```typescript
 // No callback do OAuth
 app.get('/callback', async (req, res) => {
-  const { code } = req.query;
-  const { codeVerifier } = req.session;
+  const { code, state } = req.query;
+  const { codeVerifier, state: savedState } = req.session;
+
+  // Validação do state é obrigatória (proteção CSRF)
+  if (!state || state !== savedState) {
+    return res.status(400).json({ error: 'state inválido' });
+  }
 
   try {
     const tokens = await auth.getTokens(code, codeVerifier);
@@ -225,6 +233,35 @@ app.post('/assinatura-digital', async (req, res) => {
   }
 
   // Processa a assinatura digital
+});
+```
+
+##### `getProcuracoes()`
+
+Consulta as procurações eletrônicas nas quais o usuário autenticado é o procurador (outorgado). Requer o escopo `poav2_retrievePoasByAgentAccountIdAndGrantorAccountIdAndClientIdAndIsActive_agent` no token de acesso.
+
+```typescript
+const { poas } = await auth.getProcuracoes(accessToken, {
+  outorgante: '99999999999', // CPF de quem delegou poderes
+  procurador: '11111111111', // CPF do procurador autenticado
+  clientId: 'seu-client-id', // deve coincidir com o claim aud do token
+  situacao: 'ativo'
+});
+
+// As procurações são emitidas para serviços específicos —
+// verifique se existe uma para o serviço solicitado
+const procuracao = poas.find((poa) => poa.services.some((s) => s.serviceId === 10));
+```
+
+##### `registrarAcessoProcuracao()`
+
+Registra o histórico de acesso ao utilizar uma procuração. **O registro de uso é obrigatório** conforme a documentação do GOV.BR. Requer o escopo `poav2_createPoaAccessHistory_agent` no token de acesso.
+
+```typescript
+await auth.registrarAcessoProcuracao(accessToken, procuracao.id, {
+  clientId: 'seu-client-id',
+  serviceId: 10,
+  instanteEvento: '2023-10-05T10:11:47.000'
 });
 ```
 

@@ -14,6 +14,7 @@ A TypeScript/JavaScript library for integrating with GOV.BR authentication servi
 - 🌐 Support for staging and production environments
 - 🔄 Complete OAuth 2.0 and OpenID Connect flow management
 - 🌟 Trust levels and seals
+- 📜 Electronic Power of Attorney (query and access registration)
 - 📡 Request management with Axios
 
 ## 📦 Installation
@@ -37,11 +38,11 @@ const auth = new GovBRAuth({
   environment: 'staging' // or 'production'
 });
 
-// 1. Generate authorization URL and redirect user
-const authUrl = auth.generateAuthorizationUrl();
-// Redirect to authUrl
+// 1. Generate authorization URL
+const { url, state, codeVerifier } = auth.generateAuthorizationUrl();
+// Persist state and codeVerifier (e.g. in session) and redirect the user to url
 
-// 2. In callback, exchange code for tokens
+// 2. In callback, validate the received state (CSRF protection) and exchange code for tokens
 const tokens = await auth.getTokens(code, codeVerifier);
 
 // 3. Get user information
@@ -88,24 +89,26 @@ const auth = new GovBRAuth({
 
 ##### `generateAuthorizationUrl()`
 
-Generates the authorization URL to start the login flow.
+Generates the authorization URL along with the values that must be persisted (e.g. in session) to complete the flow: `state` (validation on callback is mandatory, per GOV.BR documentation), `nonce` and `codeVerifier` (PKCE, required by `getTokens`).
 
 ```typescript
 // Basic usage
-const url = auth.generateAuthorizationUrl();
+const { url, state, nonce, codeVerifier, codeChallenge } = auth.generateAuthorizationUrl();
 
 // With custom parameters
-const url = auth.generateAuthorizationUrl({
+const request = auth.generateAuthorizationUrl({
   state: 'custom-state',
   nonce: 'custom-nonce'
 });
 
 // Example with Express
 app.get('/login', (req, res) => {
-  const state = generateState();
-  req.session.state = state;
+  const { url, state, codeVerifier } = auth.generateAuthorizationUrl();
 
-  const url = auth.generateAuthorizationUrl({ state });
+  // Persist to validate/complete the flow in the callback
+  req.session.state = state;
+  req.session.codeVerifier = codeVerifier;
+
   res.redirect(url);
 });
 ```
@@ -117,8 +120,13 @@ Exchanges the authorization code for access tokens.
 ```typescript
 // In OAuth callback
 app.get('/callback', async (req, res) => {
-  const { code } = req.query;
-  const { codeVerifier } = req.session;
+  const { code, state } = req.query;
+  const { codeVerifier, state: savedState } = req.session;
+
+  // State validation is mandatory (CSRF protection)
+  if (!state || state !== savedState) {
+    return res.status(400).json({ error: 'invalid state' });
+  }
 
   try {
     const tokens = await auth.getTokens(code, codeVerifier);
@@ -225,6 +233,35 @@ app.post('/digital-signature', async (req, res) => {
   }
 
   // Process digital signature
+});
+```
+
+##### `getProcuracoes()`
+
+Queries the electronic powers of attorney (Procuração Eletrônica) in which the authenticated user is the agent. Requires the `poav2_retrievePoasByAgentAccountIdAndGrantorAccountIdAndClientIdAndIsActive_agent` scope in the access token.
+
+```typescript
+const { poas } = await auth.getProcuracoes(accessToken, {
+  outorgante: '99999999999', // grantor's CPF
+  procurador: '11111111111', // authenticated agent's CPF
+  clientId: 'your-client-id', // must match the token's aud claim
+  situacao: 'ativo'
+});
+
+// Powers of attorney are issued for specific services —
+// check that one exists for the requested service
+const poa = poas.find((p) => p.services.some((s) => s.serviceId === 10));
+```
+
+##### `registrarAcessoProcuracao()`
+
+Registers the access history when using a power of attorney. **Registering usage is mandatory** per GOV.BR documentation. Requires the `poav2_createPoaAccessHistory_agent` scope in the access token.
+
+```typescript
+await auth.registrarAcessoProcuracao(accessToken, poa.id, {
+  clientId: 'your-client-id',
+  serviceId: 10,
+  instanteEvento: '2023-10-05T10:11:47.000'
 });
 ```
 
