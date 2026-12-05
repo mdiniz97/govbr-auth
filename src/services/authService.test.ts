@@ -343,3 +343,93 @@ describe('generateLogoutUrl', () => {
     expect(url.searchParams.get('post_logout_redirect_uri')).toBe('https://app.example.gov.br');
   });
 });
+
+describe('guide APIs', () => {
+  it('fetches the Base64 picture as text', async () => {
+    let authorization: string | null = null;
+    server.use(
+      http.get('https://sso.staging.acesso.gov.br/userinfo/picture', ({ request }) => {
+        authorization = request.headers.get('authorization');
+        return HttpResponse.text('iVBORw0KGgo=');
+      })
+    );
+
+    const picture = await new AuthService(CONFIG).getUserPicture('access-token');
+    expect(picture).toBe('iVBORw0KGgo=');
+    expect(authorization).toBe('Bearer access-token');
+  });
+
+  it('lists companies with filtrar-por-participante', async () => {
+    let requestUrl = '';
+    server.use(
+      http.get('https://api.staging.acesso.gov.br/empresas/v2/empresas', ({ request }) => {
+        requestUrl = request.url;
+        return HttpResponse.json([
+          { cnpj: '12345678000100', razaoSocial: 'Empresa', dataCriacao: '2025-05-28' }
+        ]);
+      })
+    );
+
+    const empresas = await new AuthService(CONFIG).getEmpresas('access-token', '111.111.111-11');
+    expect(empresas[0]?.cnpj).toBe('12345678000100');
+    expect(new URL(requestUrl).searchParams.get('filtrar-por-participante')).toBe('11111111111');
+  });
+
+  it('gets a participant with validated CNPJ and CPF', async () => {
+    let requestUrl = '';
+    server.use(
+      http.get(
+        'https://api.staging.acesso.gov.br/empresas/v2/empresas/:cnpj/participantes/:cpf',
+        ({ request }) => {
+          requestUrl = request.url;
+          return HttpResponse.json({
+            cpf: '11111111111',
+            atuacao: 'CONTADOR',
+            cadastrador: 'false'
+          });
+        }
+      )
+    );
+
+    const auth = new AuthService(CONFIG);
+    const participante = await auth.getParticipanteEmpresa(
+      'access-token',
+      '12.345.678/0001-00',
+      '11111111111'
+    );
+    expect(participante.atuacao).toBe('CONTADOR');
+    expect(requestUrl).toContain('/empresas/12345678000100/participantes/11111111111');
+
+    const error = await auth
+      .getParticipanteEmpresa('access-token', '123/../x', '11111111111')
+      .catch((e: unknown) => e);
+    expect((error as GovBRAuthError).code).toBe('INVALID_CNPJ');
+  });
+
+  it('gets the certificate info', async () => {
+    server.use(
+      http.get('https://sso.staging.acesso.gov.br/api/x509/info', () =>
+        HttpResponse.json({ amr: ['x509'], certificate: 'CERT', type: 'device' })
+      )
+    );
+
+    const info = await new AuthService(CONFIG).getCertificadoInfo('access-token');
+    expect(info.type).toBe('device');
+  });
+
+  it('builds the seals catalog URL', () => {
+    const auth = new AuthService(CONFIG);
+
+    const all = new URL(auth.generateCatalogoConfiabilidadesUrl({ niveis: [2, 3] }));
+    expect(all.origin + all.pathname).toBe('https://confiabilidades.staging.acesso.gov.br/');
+    expect(all.searchParams.get('client_id')).toBe('client');
+    expect(all.searchParams.get('niveis')).toBe('2,3');
+    expect(all.searchParams.get('redirect_uri')).toBe(CONFIG.redirectUri);
+
+    const any = new URL(auth.generateCatalogoConfiabilidadesUrl({ niveis: [2, 3], match: 'any' }));
+    expect(any.searchParams.get('niveis')).toBe('(2/3)');
+
+    const none = new URL(auth.generateCatalogoConfiabilidadesUrl());
+    expect(none.searchParams.has('niveis')).toBe(false);
+  });
+});
