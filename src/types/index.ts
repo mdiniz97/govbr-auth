@@ -426,3 +426,88 @@ export interface VerifyIdTokenOptions {
    */
   clockTolerance?: number;
 }
+
+/**
+ * Company linked to a CPF (scope govbr_empresa).
+ * Empresa vinculada a um CPF (escopo govbr_empresa).
+ */
+export interface Empresa {
+  /** Company CNPJ / CNPJ da empresa */
+  cnpj: string;
+  /** Legal name from Receita Federal / Razão social da Receita Federal */
+  razaoSocial: string;
+  /** Link creation date / Data da vinculação */
+  dataCriacao: string;
+}
+
+/**
+ * Role of a person in a company.
+ * Atuação de uma pessoa em uma empresa.
+ */
+export type AtuacaoEmpresa =
+  | 'SOCIO'
+  | 'CONTADOR'
+  | 'REPRESENTANTE_LEGAL'
+  | 'COLABORADOR'
+  | 'NAO_ATUANTE'
+  | (string & Record<never, never>);
+
+/**
+ * A person's participation in a company (scope govbr_empresa).
+ * Participação de uma pessoa em uma empresa (escopo govbr_empresa).
+ */
+export interface ParticipanteEmpresa {
+  /** Person's CPF / CPF da pessoa */
+  cpf: string;
+  /** Role in the company / Atuação na empresa */
+  atuacao: AtuacaoEmpresa;
+  /** Whether this person registered the link — GOV.BR sends it as a string / Se esta pessoa cadastrou o vínculo — o GOV.BR envia como string */
+  cadastrador: boolean | 'true' | 'false';
+  /** CPF of who registered the link (absent when cadastrador is true) / CPF de quem cadastrou (ausente quando cadastrador é true) */
+  cpfCadastrador?: string;
+  /** Link creation date / Data de criação do vínculo */
+  dataCriacao: string;
+  /** Link expiration date / Data de expiração do vínculo */
+  dataExpiracao?: string;
+}
+
+/**
+ * Digital certificate used to log in (scope govbr_recupera_certificadox509).
+ * Certificado digital usado no login (escopo govbr_recupera_certificadox509).
+ */
+export interface CertificadoInfo {
+  /** Cloud certificate provider (cloud certificates only) / Provedor do certificado em nuvem (somente nuvem) */
+  provider?: string;
+  /** Authentication methods, usually ["x509"] / Métodos de autenticação, geralmente ["x509"] */
+  amr: string[];
+  /** Certificate name / Nome do certificado */
+  certificate: string;
+  /** "device" for A1/A3, "cloud" for cloud certificates / "device" para A1/A3, "cloud" para certificados em nuvem */
+  type: 'device' | 'cloud' | (string & Record<never, never>);
+}
+
+/**
+ * Parameters for the seals catalog URL.
+ * Parâmetros da URL do catálogo de selos.
+ */
+export interface CatalogoConfiabilidadesParams {
+  /**
+   * Level IDs the user must reach (1 Bronze, 2 Prata, 3 Ouro), or the raw
+   * `niveis` value. Optional.
+   * IDs de nível que o usuário deve atingir (1 Bronze, 2 Prata, 3 Ouro), ou
+   * o valor bruto de `niveis`. Opcional.
+   */
+  niveis?: number[] | string;
+  /**
+   * "all" requires every level (niveis=2,3); "any" requires one of them
+   * (niveis=(2/3)). Defaults to "all".
+   * "all" exige todos os níveis (niveis=2,3); "any" exige um deles
+   * (niveis=(2/3)). Padrão: "all".
+   */
+  match?: 'all' | 'any';
+  /**
+   * Where to return after the catalog. Defaults to the configured redirectUri.
+   * Para onde voltar após o catálogo. Padrão: o redirectUri configurado.
+   */
+  redirectUri?: string;
+}

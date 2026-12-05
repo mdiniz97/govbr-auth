@@ -25,6 +25,10 @@ import type {
   ProcuracaoHistoricoAcessoResponse,
   IdTokenClaims,
   VerifyIdTokenOptions,
+  Empresa,
+  ParticipanteEmpresa,
+  CertificadoInfo,
+  CatalogoConfiabilidadesParams,
   Environment
 } from '../types';
 
@@ -101,6 +105,21 @@ function normalizeCpf(cpf: string): string {
   const digits = typeof cpf === 'string' ? cpf.replace(/[.-]/g, '') : '';
   if (!/^\d{11}$/.test(digits)) {
     throw new GovBRAuthError('CPF must have 11 digits', 'INVALID_CPF');
+  }
+  return digits;
+}
+
+/**
+ * Validates a CNPJ before it is placed in a URL path: accepts digits with
+ * optional ".", "/" and "-" formatting and returns the 14 digits.
+ *
+ * Valida um CNPJ antes de colocá-lo no path de uma URL: aceita dígitos com
+ * formatação opcional ".", "/" e "-" e retorna os 14 dígitos.
+ */
+function normalizeCnpj(cnpj: string): string {
+  const digits = typeof cnpj === 'string' ? cnpj.replace(/[./-]/g, '') : '';
+  if (!/^\d{14}$/.test(digits)) {
+    throw new GovBRAuthError('CNPJ must have 14 digits', 'INVALID_CNPJ');
   }
   return digits;
 }
@@ -362,6 +381,117 @@ export class AuthService {
     );
 
     return response.data;
+  }
+
+  /**
+   * Retrieves the user's photo. GOV.BR returns it Base64-encoded.
+   * Obtém a foto do usuário. O GOV.BR a retorna codificada em Base64.
+   *
+   * @param accessToken - Valid access token / Token de acesso válido
+   * @returns Promise with the Base64 photo / Promise com a foto em Base64
+   */
+  public async getUserPicture(accessToken: string): Promise<string> {
+    const response: AxiosResponse<string> = await this.client.get<string>(this.endpoints.picture, {
+      responseType: 'text',
+      headers: {
+        Authorization: `Bearer ${accessToken}`
+      }
+    });
+
+    return response.data;
+  }
+
+  /**
+   * Lists the companies linked to a CPF. Requires the govbr_empresa scope.
+   * Lista as empresas vinculadas a um CPF. Requer o escopo govbr_empresa.
+   *
+   * @param accessToken - Valid access token / Token de acesso válido
+   * @param cpf - User's CPF / CPF do usuário
+   * @returns Promise with the companies / Promise com as empresas
+   */
+  public async getEmpresas(accessToken: string, cpf: string): Promise<Empresa[]> {
+    const response: AxiosResponse<Empresa[]> = await this.client.get<Empresa[]>(
+      `${this.endpoints.empresas}/empresas`,
+      {
+        params: { 'filtrar-por-participante': normalizeCpf(cpf) },
+        headers: {
+          Authorization: `Bearer ${accessToken}`
+        }
+      }
+    );
+
+    return response.data;
+  }
+
+  /**
+   * Gets a person's role in a company. Requires the govbr_empresa scope.
+   * Obtém a atuação de uma pessoa em uma empresa. Requer o escopo govbr_empresa.
+   *
+   * @param accessToken - Valid access token / Token de acesso válido
+   * @param cnpj - Company CNPJ / CNPJ da empresa
+   * @param cpf - Person's CPF / CPF da pessoa
+   * @returns Promise with the participation / Promise com a participação
+   */
+  public async getParticipanteEmpresa(
+    accessToken: string,
+    cnpj: string,
+    cpf: string
+  ): Promise<ParticipanteEmpresa> {
+    const response: AxiosResponse<ParticipanteEmpresa> = await this.client.get<ParticipanteEmpresa>(
+      `${this.endpoints.empresas}/empresas/${normalizeCnpj(cnpj)}/participantes/${normalizeCpf(cpf)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`
+        }
+      }
+    );
+
+    return response.data;
+  }
+
+  /**
+   * Gets the digital certificate used to log in. Requires the
+   * govbr_recupera_certificadox509 scope.
+   * Obtém o certificado digital usado no login. Requer o escopo
+   * govbr_recupera_certificadox509.
+   *
+   * @param accessToken - Valid access token / Token de acesso válido
+   * @returns Promise with the certificate info / Promise com as informações do certificado
+   */
+  public async getCertificadoInfo(accessToken: string): Promise<CertificadoInfo> {
+    const response: AxiosResponse<CertificadoInfo> = await this.client.get<CertificadoInfo>(
+      this.endpoints.x509Info,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`
+        }
+      }
+    );
+
+    return response.data;
+  }
+
+  /**
+   * Builds the seals catalog URL, where the user can raise their account
+   * level. Redirect the user's browser to it.
+   * Monta a URL do catálogo de selos, onde o usuário pode elevar o nível da
+   * conta. Redirecione o navegador do usuário para ela.
+   *
+   * @example auth.generateCatalogoConfiabilidadesUrl({ niveis: [NIVEIS.PRATA, NIVEIS.OURO], match: 'any' })
+   */
+  public generateCatalogoConfiabilidadesUrl(params: CatalogoConfiabilidadesParams = {}): string {
+    const queryParams = new URLSearchParams({ client_id: this.config.clientId });
+
+    if (typeof params.niveis === 'string') {
+      queryParams.set('niveis', params.niveis);
+    } else if (params.niveis && params.niveis.length > 0) {
+      const ids = params.niveis.map(String);
+      queryParams.set('niveis', params.match === 'any' ? `(${ids.join('/')})` : ids.join(','));
+    }
+
+    queryParams.set('redirect_uri', params.redirectUri ?? this.config.redirectUri);
+
+    return `${this.endpoints.catalogoConfiabilidades}?${queryParams.toString()}`;
   }
 
   /**
