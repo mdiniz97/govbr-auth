@@ -39,27 +39,32 @@ const auth = new GovBRAuth({
 });
 
 // 1. Gerar URL de autorização
-const { url, state, codeVerifier } = auth.generateAuthorizationUrl();
-// Persistir state e codeVerifier (ex: na sessão) e redirecionar o usuário para url
+const { url, state, nonce, codeVerifier } = auth.generateAuthorizationUrl();
+// Persistir state, nonce e codeVerifier (ex: na sessão) e redirecionar o usuário para url
 
 // 2. No callback, validar o state recebido (proteção CSRF) e trocar o código por tokens
 const tokens = await auth.getTokens(code, codeVerifier);
 
-// 3. Obter informações do usuário
+// 3. Validar o id_token (assinatura, emissor, audiência, expiração e nonce)
+const claims = await auth.verifyIdToken(tokens.id_token, { nonce });
+// claims.sub é o CPF do usuário
+
+// 4. Obter informações do usuário
 const userInfo = await auth.getUserInfo(tokens.access_token);
 ```
 
 ### 2. Verificação de Confiabilidade
 
+Com o escopo `govbr_confiabilidades_idtoken` (padrão), o nível e os selos vêm no próprio id_token:
+
 ```typescript
-// Obter níveis de confiabilidade
-const niveis = await auth.getConfiabilidadeNiveis(tokens.access_token, userInfo.sub);
+const claims = await auth.verifyIdToken(tokens.id_token, { nonce });
 
-// Obter selos de confiabilidade
-const selos = await auth.getConfiabilidadeSelos(tokens.access_token, userInfo.sub);
+claims.reliability_info?.level; // 'bronze' | 'silver' | 'gold'
+claims.reliability_info?.reliabilities; // [{ id: '801', updatedAt: '...' }]
 
-// Verificar nível específico
-const temNivelPrata = niveis.some((nivel) => nivel.id === 'prata');
+// Ou consultar os selos pela API
+const selos = await auth.getConfiabilidadeSelos(tokens.access_token, claims.sub);
 ```
 
 ### 3. Logout
@@ -133,11 +138,28 @@ app.get('/callback', async (req, res) => {
     // tokens.access_token - Token para acessar recursos
     // tokens.id_token - Token com informações do usuário
     // tokens.expires_in - Tempo de expiração em segundos
+    const claims = await auth.verifyIdToken(tokens.id_token, { nonce: req.session.nonce });
   } catch (error) {
+    // error.code: 'API_ERROR' | 'INVALID_ID_TOKEN' | ...
+    // error.providerCode: código do GOV.BR, ex: 'invalid_grant'
     console.error('Erro ao obter tokens:', error);
   }
 });
 ```
+
+##### `verifyIdToken()`
+
+Valida o id_token conforme o roteiro técnico do GOV.BR: assinatura RS256 com as chaves de `/jwk`, `iss`, `aud`, `exp`, `iat` e `nonce`. Retorna as claims tipadas (`IdTokenClaims`) ou lança `GovBRAuthError` com código `INVALID_ID_TOKEN` (token inválido) ou `API_ERROR` (falha ao buscar as chaves do GOV.BR). As chaves ficam em cache por 1 hora e são buscadas de novo quando aparece um `kid` desconhecido.
+
+```typescript
+const claims = await auth.verifyIdToken(tokens.id_token, {
+  nonce: req.session.nonce, // obrigatório
+  audience: 'outro-client-id', // opcional, padrão: clientId
+  clockTolerance: 60 // opcional, em segundos
+});
+```
+
+> O id_token serve para identificar o usuário no seu backend. Não o envie para APIs: para chamadas autorizadas, use o access_token.
 
 ##### `getUserInfo()`
 
@@ -167,6 +189,8 @@ const profile = {
 ```
 
 ##### `getConfiabilidadeNiveis()`
+
+> ⚠️ **Obsoleto.** O GOV.BR informa que novas integrações não devem usar esta API. Use `reliability_info` do id_token (`verifyIdToken`) ou `getConfiabilidadeSelos()`.
 
 Obtém e verifica os níveis de confiabilidade do usuário.
 
@@ -313,9 +337,10 @@ app.get('/pos-logout', (req, res) => {
 
 3. **Validação**
 
-   - Valide todos os tokens recebidos
-   - Verifique assinaturas JWT
-   - Confirme claims esperadas
+   - Valide o `state` no callback
+   - Valide o id_token com `verifyIdToken()` (assinatura, emissor, audiência, expiração e nonce)
+   - Não envie o id_token para APIs; use o access_token
+   - Mantenha o relógio do servidor sincronizado (NTP): relógio errado causa `invalid_id_token`
 
 4. **Segurança**
 

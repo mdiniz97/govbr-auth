@@ -2,6 +2,8 @@ import axios from 'axios';
 import type { AxiosInstance, AxiosResponse } from 'axios';
 import { ENDPOINTS, DEFAULT_SCOPES } from '../config';
 import { GovBRAuthError } from '../errors';
+import { findSigningKey, readHeader, verifyJwt } from './idToken';
+import type { JwkSet } from './idToken';
 import {
   generateNonce,
   generateState,
@@ -21,8 +23,16 @@ import type {
   GetProcuracoesResponse,
   ProcuracaoHistoricoAcesso,
   ProcuracaoHistoricoAcessoResponse,
+  IdTokenClaims,
+  VerifyIdTokenOptions,
   Environment
 } from '../types';
+
+/** How long the GOV.BR signing keys are cached / Tempo de cache das chaves de assinatura do GOV.BR */
+const JWKS_CACHE_TTL_MS = 60 * 60 * 1000;
+const DEFAULT_CLOCK_TOLERANCE_S = 60;
+/** Minimum interval between forced key refetches / Intervalo mínimo entre buscas forçadas de chaves */
+const JWKS_MIN_REFETCH_MS = 60 * 1000;
 
 /**
  * Configuration with defaults applied.
@@ -45,28 +55,54 @@ interface ResolvedGovBRConfig {
  * o formato OAuth ({ error, error_description }) ou o formato de API
  * ({ errors: [{ status, code, title }] }).
  */
-function extractApiErrorMessage(data: unknown): string | undefined {
+function extractApiError(data: unknown): { message?: string; code?: string } {
   if (typeof data !== 'object' || data === null) {
-    return undefined;
+    return {};
   }
 
-  const body = data as { error_description?: unknown; errors?: unknown };
+  // Part of the GOV.BR documentation spells it "erro_description"
+  // Parte da documentação do GOV.BR escreve "erro_description"
+  const body = data as {
+    error?: unknown;
+    error_description?: unknown;
+    erro_description?: unknown;
+    errors?: unknown;
+  };
 
-  if (typeof body.error_description === 'string') {
-    return body.error_description;
+  const code = typeof body.error === 'string' ? body.error : undefined;
+  const description = body.error_description ?? body.erro_description;
+
+  if (typeof description === 'string') {
+    return { message: description, code };
   }
 
   if (Array.isArray(body.errors)) {
     const first: unknown = body.errors[0];
     if (typeof first === 'object' && first !== null) {
-      const title = (first as { title?: unknown }).title;
-      if (typeof title === 'string') {
-        return title;
-      }
+      const { title, code: itemCode } = first as { title?: unknown; code?: unknown };
+      return {
+        message: typeof title === 'string' ? title : undefined,
+        code: typeof itemCode === 'string' ? itemCode : code
+      };
     }
   }
 
-  return undefined;
+  return { code };
+}
+
+/**
+ * Validates a CPF before it is placed in a URL path: accepts digits with
+ * optional "." and "-" formatting and returns the 11 digits.
+ *
+ * Valida um CPF antes de colocá-lo no path de uma URL: aceita dígitos com
+ * formatação opcional "." e "-" e retorna os 11 dígitos.
+ */
+function normalizeCpf(cpf: string): string {
+  const digits = typeof cpf === 'string' ? cpf.replace(/[.-]/g, '') : '';
+  if (!/^\d{11}$/.test(digits)) {
+    throw new GovBRAuthError('CPF must have 11 digits', 'INVALID_CPF');
+  }
+  return digits;
 }
 
 /**
@@ -77,6 +113,8 @@ export class AuthService {
   private readonly config: ResolvedGovBRConfig;
   private readonly endpoints: (typeof ENDPOINTS)[Environment];
   private readonly client: AxiosInstance;
+  private jwksCache?: { jwks: JwkSet; fetchedAt: number };
+  private jwksInFlight?: Promise<JwkSet>;
 
   /**
    * Creates a new instance of AuthService.
@@ -88,7 +126,7 @@ export class AuthService {
    */
   constructor(config: GovBRConfig) {
     if (!config.clientId || !config.clientSecret || !config.redirectUri) {
-      throw new Error('Missing required configuration parameters');
+      throw new GovBRAuthError('Missing required configuration parameters', 'CONFIG_ERROR');
     }
 
     this.config = {
@@ -122,8 +160,15 @@ export class AuthService {
       (error: unknown) => {
         if (axios.isAxiosError(error)) {
           const data: unknown = error.response?.data;
-          const message = extractApiErrorMessage(data) ?? error.message;
-          throw new GovBRAuthError(message, 'API_ERROR', error.response?.status, error, data);
+          const { message, code } = extractApiError(data);
+          throw new GovBRAuthError(
+            message ?? error.message,
+            'API_ERROR',
+            error.response?.status,
+            error,
+            data,
+            code
+          );
         }
         throw error;
       }
@@ -208,6 +253,98 @@ export class AuthService {
   }
 
   /**
+   * Verifies the id_token returned by getTokens: RS256 signature against the
+   * GOV.BR /jwk keys, issuer, audience, expiration and nonce. Returns the
+   * claims on success; throws GovBRAuthError with code INVALID_ID_TOKEN when
+   * the token is invalid, or API_ERROR when the GOV.BR keys could not be
+   * fetched (an outage, not a bad token). Signing keys are cached for one hour and refetched when an
+   * unknown kid shows up (key rotation).
+   *
+   * Verifica o id_token retornado por getTokens: assinatura RS256 com as
+   * chaves do /jwk do GOV.BR, emissor, audiência, expiração e nonce. Retorna
+   * as claims em caso de sucesso; lança GovBRAuthError com código
+   * INVALID_ID_TOKEN quando o token é inválido, ou API_ERROR quando não foi
+   * possível buscar as chaves do GOV.BR (indisponibilidade, não token ruim).
+   * As chaves são cacheadas por uma hora e buscadas
+   * novamente quando aparece um kid desconhecido (rotação de chaves).
+   *
+   * @param idToken - id_token from getTokens / id_token retornado por getTokens
+   * @param options - Expected nonce and optional overrides / Nonce esperado e ajustes opcionais
+   * @returns Promise with the verified claims / Promise com as claims verificadas
+   */
+  public async verifyIdToken(
+    idToken: string,
+    options: VerifyIdTokenOptions
+  ): Promise<IdTokenClaims> {
+    if (!options || typeof options.nonce !== 'string' || options.nonce.length === 0) {
+      throw new GovBRAuthError('nonce is required to verify the id_token', 'INVALID_ID_TOKEN');
+    }
+    const clockTolerance = options.clockTolerance ?? DEFAULT_CLOCK_TOLERANCE_S;
+    if (!Number.isFinite(clockTolerance) || clockTolerance < 0 || clockTolerance > 300) {
+      throw new GovBRAuthError(
+        'clockTolerance must be a number of seconds between 0 and 300',
+        'CONFIG_ERROR'
+      );
+    }
+
+    const { kid } = readHeader(idToken);
+    let key = findSigningKey(await this.getJwks(false), kid);
+    if (!key) {
+      key = findSigningKey(await this.getJwks(true), kid);
+    }
+    if (!key) {
+      throw new GovBRAuthError(
+        `No GOV.BR signing key matches kid ${String(kid)}`,
+        'INVALID_ID_TOKEN'
+      );
+    }
+
+    return verifyJwt(idToken, key, {
+      issuer: this.endpoints.issuer,
+      audience: options.audience ?? this.config.clientId,
+      nonce: options.nonce,
+      clockTolerance,
+      now: Math.floor(Date.now() / 1000)
+    }) as IdTokenClaims;
+  }
+
+  /**
+   * Fetches (and caches) the GOV.BR signing keys.
+   * Busca (e cacheia) as chaves de assinatura do GOV.BR.
+   *
+   * @private
+   */
+  private async getJwks(forceRefresh: boolean): Promise<JwkSet> {
+    const cached = this.jwksCache;
+    if (cached) {
+      const age = Date.now() - cached.fetchedAt;
+      // Forced refetches (unknown kid) are rate-limited so forged tokens
+      // cannot make us hit GOV.BR on every request
+      // Buscas forçadas (kid desconhecido) têm limite de frequência para que
+      // tokens forjados não gerem uma requisição ao GOV.BR a cada chamada
+      if (age < (forceRefresh ? JWKS_MIN_REFETCH_MS : JWKS_CACHE_TTL_MS)) {
+        return cached.jwks;
+      }
+    }
+
+    // Concurrent callers share one request / Chamadas concorrentes compartilham uma requisição
+    this.jwksInFlight ??= this.fetchJwks().finally(() => {
+      this.jwksInFlight = undefined;
+    });
+    return this.jwksInFlight;
+  }
+
+  private async fetchJwks(): Promise<JwkSet> {
+    const response: AxiosResponse<JwkSet> = await this.client.get<JwkSet>(this.endpoints.jwk);
+    if (!response.data || !Array.isArray(response.data.keys)) {
+      throw new GovBRAuthError('Invalid JWK set returned by GOV.BR', 'API_ERROR');
+    }
+
+    this.jwksCache = { jwks: response.data, fetchedAt: Date.now() };
+    return response.data;
+  }
+
+  /**
    * Retrieves user information using the access token.
    * Obtém informações do usuário usando o token de acesso.
    *
@@ -231,6 +368,12 @@ export class AuthService {
    * Gets user's trust levels.
    * Obtém os níveis de confiabilidade do usuário.
    *
+   * @deprecated GOV.BR marks this API as obsolete: "as novas integrações não
+   * devem utilizar este método". Read `reliability_info` from the verified
+   * id_token (scope govbr_confiabilidades_idtoken) or use getConfiabilidadeSelos.
+   * O GOV.BR marca esta API como obsoleta. Leia `reliability_info` do id_token
+   * verificado (escopo govbr_confiabilidades_idtoken) ou use getConfiabilidadeSelos.
+   *
    * @param accessToken - Valid access token / Token de acesso válido
    * @param cpf - User's CPF / CPF do usuário
    * @returns Promise with trust levels / Promise com níveis de confiabilidade
@@ -241,7 +384,7 @@ export class AuthService {
   ): Promise<ConfiabilidadeNivel[]> {
     const response: AxiosResponse<ConfiabilidadeNivel[]> = await this.client.get<
       ConfiabilidadeNivel[]
-    >(`${this.endpoints.confiabilidades}/contas/${cpf}/niveis`, {
+    >(`${this.endpoints.confiabilidades}/contas/${normalizeCpf(cpf)}/niveis`, {
       params: { 'response-type': 'ids' },
       headers: {
         Authorization: `Bearer ${accessToken}`
@@ -265,7 +408,7 @@ export class AuthService {
   ): Promise<ConfiabilidadeSelo[]> {
     const response: AxiosResponse<ConfiabilidadeSelo[]> = await this.client.get<
       ConfiabilidadeSelo[]
-    >(`${this.endpoints.confiabilidades}/contas/${cpf}/confiabilidades`, {
+    >(`${this.endpoints.confiabilidades}/contas/${normalizeCpf(cpf)}/confiabilidades`, {
       params: { 'response-type': 'ids' },
       headers: {
         Authorization: `Bearer ${accessToken}`
@@ -339,7 +482,7 @@ export class AuthService {
   ): Promise<ProcuracaoHistoricoAcessoResponse> {
     const response: AxiosResponse<ProcuracaoHistoricoAcessoResponse> =
       await this.client.post<ProcuracaoHistoricoAcessoResponse>(
-        `${this.endpoints.procuracoes}/procuracoes/${poaId}/historico-acessos`,
+        `${this.endpoints.procuracoes}/procuracoes/${encodeURIComponent(String(poaId))}/historico-acessos`,
         { poaAccessHistory: historico },
         {
           headers: {
