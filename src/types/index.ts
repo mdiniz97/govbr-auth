@@ -78,6 +78,77 @@ export interface TokenResponse {
   token_type: string;
   /** Token expiration time in seconds / Tempo de expiração do token em segundos */
   expires_in: number;
+  /** Granted scopes, space-separated / Escopos concedidos, separados por espaço */
+  scope?: string;
+}
+
+/**
+ * Known authentication methods (amr claim). GOV.BR may add new ones, so any
+ * string is accepted.
+ *
+ * Métodos de autenticação conhecidos (claim amr). O GOV.BR pode adicionar
+ * novos, então qualquer string é aceita.
+ *
+ * - passwd: login and password / login e senha
+ * - x509*: digital certificate / certificado digital
+ * - bankNNN: internet banking (bank code) / internet banking (código do banco)
+ * - app_qrcode: gov.br app QR code / QR code do app gov.br
+ * - mfa, otp: two-factor authentication / autenticação em dois fatores
+ * - otp_offline: offline code from the gov.br app / código offline do app gov.br
+ */
+export type AuthenticationMethod =
+  | 'passwd'
+  | 'x509'
+  | 'x509_token'
+  | 'x509_neoid'
+  | 'x509_safeid'
+  | 'x509_birdid'
+  | 'x509_serasa'
+  | 'x509_vidaas'
+  | 'x509_remoteid'
+  | 'bank001'
+  | 'bank033'
+  | 'bank041'
+  | 'bank070'
+  | 'bank104'
+  | 'bank121'
+  | 'bank237'
+  | 'bank341'
+  | 'bank389'
+  | 'bank748'
+  | 'bank756'
+  | 'app_qrcode'
+  | 'mfa'
+  | 'otp'
+  | 'otp_offline'
+  | (string & Record<never, never>);
+
+/**
+ * Claims of the GOV.BR access token (decode with decodeJwtPayload).
+ * Claims do access token do GOV.BR (decodifique com decodeJwtPayload).
+ */
+export interface AccessTokenClaims {
+  /** User's CPF / CPF do usuário */
+  sub: string;
+  /** User's CPF / CPF do usuário */
+  preferred_username?: string;
+  /** Client ID / Client ID */
+  aud: string | string[];
+  /** Issuer / Emissor */
+  iss: string;
+  /** Granted scopes / Escopos concedidos */
+  scope: string | string[];
+  /** Authentication methods used / Métodos de autenticação utilizados */
+  amr?: AuthenticationMethod[];
+  /** Expiration (epoch seconds) / Expiração (segundos epoch) */
+  exp: number;
+  /** Issued at (epoch seconds) / Emitido em (segundos epoch) */
+  iat: number;
+  /** Token ID / ID do token */
+  jti?: string;
+  /** CNPJ (only for PJ digital certificate logins) / CNPJ (somente em login com certificado PJ) */
+  cnpj?: string;
+  [claim: string]: unknown;
 }
 
 /**
@@ -85,10 +156,12 @@ export interface TokenResponse {
  * Informações do usuário do GOV.BR
  */
 export interface UserInfo {
-  /** User identifier / Identificador do usuário */
+  /** User's CPF / CPF do usuário */
   sub: string;
   /** User's full name / Nome completo do usuário */
   name: string;
+  /** Profile page URL / URL da página de perfil */
+  profile?: string;
   /** User's email / Email do usuário */
   email?: string;
   /** User's phone number / Número de telefone do usuário */
@@ -97,13 +170,22 @@ export interface UserInfo {
   email_verified?: boolean;
   /** Phone number verification status / Status de verificação do telefone */
   phone_number_verified?: boolean;
-  /** User's profile picture URL / URL da foto de perfil do usuário */
+  /**
+   * Protected picture URL; fetch it with the access token
+   * URL protegida da foto; busque-a com o access token
+   */
   picture?: string;
-  /** Authentication methods used / Métodos de autenticação utilizados */
-  amr: string[];
+  /**
+   * Not documented for userinfo; read it from the id_token claims instead.
+   * Não documentado no userinfo; leia-o das claims do id_token.
+   */
+  amr?: AuthenticationMethod[];
   /** User's social name / Nome social do usuário */
   social_name?: string;
-  /** User's CNPJ if available / CNPJ do usuário se disponível */
+  /**
+   * Not documented for userinfo; read it from the id_token claims instead.
+   * Não documentado no userinfo; leia-o das claims do id_token.
+   */
   cnpj?: string;
 }
 
@@ -297,7 +379,7 @@ export interface IdTokenClaims {
   /** Granted scopes / Escopos concedidos */
   scope?: string | string[];
   /** Authentication methods used / Métodos de autenticação utilizados */
-  amr?: string[];
+  amr?: AuthenticationMethod[];
   /** User's full name / Nome completo do usuário */
   name?: string;
   /** User's social name / Nome social do usuário */
