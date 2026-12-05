@@ -149,7 +149,7 @@ app.get('/callback', async (req, res) => {
 
 ##### `verifyIdToken()`
 
-Verifies the id_token as the GOV.BR technical guide requires: RS256 signature against the `/jwk` keys, `iss`, `aud`, `exp`, `iat` and `nonce`. Returns typed claims (`IdTokenClaims`) or throws `GovBRAuthError` with code `INVALID_ID_TOKEN`. Keys are cached for 1 hour and refetched when an unknown `kid` shows up.
+Verifies the id_token as the GOV.BR technical guide requires: RS256 signature against the `/jwk` keys, `iss`, `aud`, `exp`, `iat` and `nonce`. Returns typed claims (`IdTokenClaims`) or throws `GovBRAuthError` with code `INVALID_ID_TOKEN` (invalid token) or `API_ERROR` (GOV.BR keys could not be fetched). Keys are cached for 1 hour and refetched when an unknown `kid` shows up.
 
 ```typescript
 const claims = await auth.verifyIdToken(tokens.id_token, {

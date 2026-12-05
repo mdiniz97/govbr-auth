@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, afterAll, vi } from 'vitest';
 import { generateKeyPairSync, sign } from 'crypto';
 import type { KeyObject } from 'crypto';
 import { http, HttpResponse } from 'msw';
@@ -52,6 +52,7 @@ let jwkRequests = 0;
 const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => {
+  vi.restoreAllMocks();
   server.resetHandlers();
   jwkRequests = 0;
 });
@@ -99,9 +100,44 @@ describe('verifyIdToken', () => {
     const auth = new AuthService(CONFIG);
     await auth.verifyIdToken(signJwt(claims(), KEY.privateKey), { nonce: 'n-123' });
 
+    // Past the forced-refetch cooldown
+    const later = Date.now() + 61_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
     serveKeys(KEY.jwk, rotated.jwk);
-    const token = signJwt(claims(), rotated.privateKey, { alg: 'RS256', kid: 'rsa2' });
+    const token = signJwt(
+      claims({ iat: Math.floor(later / 1000), exp: Math.floor(later / 1000) + 600 }),
+      rotated.privateKey,
+      { alg: 'RS256', kid: 'rsa2' }
+    );
     await expect(auth.verifyIdToken(token, { nonce: 'n-123' })).resolves.toBeDefined();
+  });
+
+  it('rate-limits refetches caused by unknown kids', async () => {
+    serveKeys(KEY.jwk);
+    const auth = new AuthService(CONFIG);
+    await auth.verifyIdToken(signJwt(claims(), KEY.privateKey), { nonce: 'n-123' });
+
+    const forged = signJwt(claims(), makeKey('evil').privateKey, { alg: 'RS256', kid: 'evil' });
+    for (let i = 0; i < 5; i += 1) {
+      await expectInvalid(auth.verifyIdToken(forged, { nonce: 'n-123' }), /No GOV.BR signing key/);
+    }
+    expect(jwkRequests).toBe(1);
+  });
+
+  it('shares one /jwk request between concurrent calls', async () => {
+    serveKeys(KEY.jwk);
+    const auth = new AuthService(CONFIG);
+    const token = signJwt(claims(), KEY.privateKey);
+    await Promise.all([1, 2, 3].map(() => auth.verifyIdToken(token, { nonce: 'n-123' })));
+    expect(jwkRequests).toBe(1);
+  });
+
+  it('reports a /jwk outage as API_ERROR, not INVALID_ID_TOKEN', async () => {
+    server.use(http.get(JWK_URL, () => new HttpResponse(null, { status: 503 })));
+    const error = await new AuthService(CONFIG)
+      .verifyIdToken(signJwt(claims(), KEY.privateKey), { nonce: 'n-123' })
+      .catch((e: unknown) => e);
+    expect((error as GovBRAuthError).code).toBe('API_ERROR');
   });
 
   it('rejects a token signed by another key', async () => {
@@ -139,7 +175,10 @@ describe('verifyIdToken', () => {
     ['expiration', { exp: now() - 120 }, /expired/],
     ['missing exp', { exp: undefined }, /exp/],
     ['future iat', { iat: now() + 3600 }, /future/],
-    ['nonce', { nonce: 'other' }, /nonce/]
+    ['nonce', { nonce: 'other' }, /nonce/],
+    ['missing sub', { sub: undefined }, /sub/],
+    ['multi-audience without azp', { aud: ['client', 'other'] }, /azp/],
+    ['azp', { azp: 'other' }, /azp/]
   ])('rejects a wrong %s', async (_name, overrides, message) => {
     serveKeys(KEY.jwk);
     const token = signJwt(claims(overrides), KEY.privateKey);
@@ -152,7 +191,7 @@ describe('verifyIdToken', () => {
     await expect(
       auth.verifyIdToken(
         signJwt(
-          claims({ iss: 'https://sso.staging.acesso.gov.br', aud: ['x', 'client'] }),
+          claims({ iss: 'https://sso.staging.acesso.gov.br', aud: ['x', 'client'], azp: 'client' }),
           KEY.privateKey
         ),
         { nonce: 'n-123' }
@@ -175,6 +214,14 @@ describe('verifyIdToken', () => {
       auth.verifyIdToken(token, { nonce: 'n-123', clockTolerance: 0 }),
       /expired/
     );
+  });
+
+  it.each([Number.NaN, -1, Infinity, 1000])('rejects clockTolerance %s', async (value) => {
+    const token = signJwt(claims(), KEY.privateKey);
+    const error = await new AuthService(CONFIG)
+      .verifyIdToken(token, { nonce: 'n-123', clockTolerance: value })
+      .catch((e: unknown) => e);
+    expect((error as GovBRAuthError).code).toBe('CONFIG_ERROR');
   });
 
   it('requires a nonce', async () => {

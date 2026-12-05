@@ -149,7 +149,7 @@ app.get('/callback', async (req, res) => {
 
 ##### `verifyIdToken()`
 
-Valida o id_token conforme o roteiro técnico do GOV.BR: assinatura RS256 com as chaves de `/jwk`, `iss`, `aud`, `exp`, `iat` e `nonce`. Retorna as claims tipadas (`IdTokenClaims`) ou lança `GovBRAuthError` com código `INVALID_ID_TOKEN`. As chaves ficam em cache por 1 hora e são buscadas de novo quando aparece um `kid` desconhecido.
+Valida o id_token conforme o roteiro técnico do GOV.BR: assinatura RS256 com as chaves de `/jwk`, `iss`, `aud`, `exp`, `iat` e `nonce`. Retorna as claims tipadas (`IdTokenClaims`) ou lança `GovBRAuthError` com código `INVALID_ID_TOKEN` (token inválido) ou `API_ERROR` (falha ao buscar as chaves do GOV.BR). As chaves ficam em cache por 1 hora e são buscadas de novo quando aparece um `kid` desconhecido.
 
 ```typescript
 const claims = await auth.verifyIdToken(tokens.id_token, {

@@ -142,7 +142,7 @@ export function verifyJwt(
     throw invalid('Invalid id_token signature');
   }
 
-  const { iss, aud, exp, iat, nbf, nonce } = payload;
+  const { iss, aud, azp, sub, exp, iat, nbf, nonce } = payload;
   const { now, clockTolerance } = expected;
 
   if (typeof iss !== 'string' || normalizeIssuer(iss) !== normalizeIssuer(expected.issuer)) {
@@ -152,6 +152,14 @@ export function verifyJwt(
   const audiences = Array.isArray(aud) ? aud : [aud];
   if (!audiences.includes(expected.audience)) {
     throw invalid('id_token audience does not match');
+  }
+  // OIDC Core 3.1.3.7: with several audiences (or when present), azp must be the client
+  if ((audiences.length > 1 || azp !== undefined) && azp !== expected.audience) {
+    throw invalid('id_token azp does not match');
+  }
+
+  if (typeof sub !== 'string' || sub.length === 0) {
+    throw invalid('id_token is missing sub');
   }
 
   if (typeof exp !== 'number') {

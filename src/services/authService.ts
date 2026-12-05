@@ -31,6 +31,8 @@ import type {
 /** How long the GOV.BR signing keys are cached / Tempo de cache das chaves de assinatura do GOV.BR */
 const JWKS_CACHE_TTL_MS = 60 * 60 * 1000;
 const DEFAULT_CLOCK_TOLERANCE_S = 60;
+/** Minimum interval between forced key refetches / Intervalo mínimo entre buscas forçadas de chaves */
+const JWKS_MIN_REFETCH_MS = 60 * 1000;
 
 /**
  * Configuration with defaults applied.
@@ -112,6 +114,7 @@ export class AuthService {
   private readonly endpoints: (typeof ENDPOINTS)[Environment];
   private readonly client: AxiosInstance;
   private jwksCache?: { jwks: JwkSet; fetchedAt: number };
+  private jwksInFlight?: Promise<JwkSet>;
 
   /**
    * Creates a new instance of AuthService.
@@ -252,14 +255,17 @@ export class AuthService {
   /**
    * Verifies the id_token returned by getTokens: RS256 signature against the
    * GOV.BR /jwk keys, issuer, audience, expiration and nonce. Returns the
-   * claims on success; throws GovBRAuthError with code INVALID_ID_TOKEN
-   * otherwise. Signing keys are cached for one hour and refetched when an
+   * claims on success; throws GovBRAuthError with code INVALID_ID_TOKEN when
+   * the token is invalid, or API_ERROR when the GOV.BR keys could not be
+   * fetched (an outage, not a bad token). Signing keys are cached for one hour and refetched when an
    * unknown kid shows up (key rotation).
    *
    * Verifica o id_token retornado por getTokens: assinatura RS256 com as
    * chaves do /jwk do GOV.BR, emissor, audiência, expiração e nonce. Retorna
-   * as claims em caso de sucesso; caso contrário lança GovBRAuthError com
-   * código INVALID_ID_TOKEN. As chaves são cacheadas por uma hora e buscadas
+   * as claims em caso de sucesso; lança GovBRAuthError com código
+   * INVALID_ID_TOKEN quando o token é inválido, ou API_ERROR quando não foi
+   * possível buscar as chaves do GOV.BR (indisponibilidade, não token ruim).
+   * As chaves são cacheadas por uma hora e buscadas
    * novamente quando aparece um kid desconhecido (rotação de chaves).
    *
    * @param idToken - id_token from getTokens / id_token retornado por getTokens
@@ -272,6 +278,13 @@ export class AuthService {
   ): Promise<IdTokenClaims> {
     if (!options || typeof options.nonce !== 'string' || options.nonce.length === 0) {
       throw new GovBRAuthError('nonce is required to verify the id_token', 'INVALID_ID_TOKEN');
+    }
+    const clockTolerance = options.clockTolerance ?? DEFAULT_CLOCK_TOLERANCE_S;
+    if (!Number.isFinite(clockTolerance) || clockTolerance < 0 || clockTolerance > 300) {
+      throw new GovBRAuthError(
+        'clockTolerance must be a number of seconds between 0 and 300',
+        'CONFIG_ERROR'
+      );
     }
 
     const { kid } = readHeader(idToken);
@@ -290,7 +303,7 @@ export class AuthService {
       issuer: this.endpoints.issuer,
       audience: options.audience ?? this.config.clientId,
       nonce: options.nonce,
-      clockTolerance: options.clockTolerance ?? DEFAULT_CLOCK_TOLERANCE_S,
+      clockTolerance,
       now: Math.floor(Date.now() / 1000)
     }) as IdTokenClaims;
   }
@@ -303,10 +316,25 @@ export class AuthService {
    */
   private async getJwks(forceRefresh: boolean): Promise<JwkSet> {
     const cached = this.jwksCache;
-    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
-      return cached.jwks;
+    if (cached) {
+      const age = Date.now() - cached.fetchedAt;
+      // Forced refetches (unknown kid) are rate-limited so forged tokens
+      // cannot make us hit GOV.BR on every request
+      // Buscas forçadas (kid desconhecido) têm limite de frequência para que
+      // tokens forjados não gerem uma requisição ao GOV.BR a cada chamada
+      if (age < (forceRefresh ? JWKS_MIN_REFETCH_MS : JWKS_CACHE_TTL_MS)) {
+        return cached.jwks;
+      }
     }
 
+    // Concurrent callers share one request / Chamadas concorrentes compartilham uma requisição
+    this.jwksInFlight ??= this.fetchJwks().finally(() => {
+      this.jwksInFlight = undefined;
+    });
+    return this.jwksInFlight;
+  }
+
+  private async fetchJwks(): Promise<JwkSet> {
     const response: AxiosResponse<JwkSet> = await this.client.get<JwkSet>(this.endpoints.jwk);
     if (!response.data || !Array.isArray(response.data.keys)) {
       throw new GovBRAuthError('Invalid JWK set returned by GOV.BR', 'API_ERROR');
