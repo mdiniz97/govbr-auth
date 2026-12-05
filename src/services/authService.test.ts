@@ -33,6 +33,15 @@ describe('constructor', () => {
     );
     expect(() => new AuthService({ ...CONFIG, clientSecret: '' })).toThrow();
     expect(() => new AuthService({ ...CONFIG, redirectUri: '' })).toThrow();
+
+    let error: unknown;
+    try {
+      new AuthService({ ...CONFIG, clientId: '' });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(GovBRAuthError);
+    expect((error as GovBRAuthError).code).toBe('CONFIG_ERROR');
   });
 
   it('defaults to production endpoints', () => {
@@ -136,12 +145,26 @@ describe('getTokens', () => {
     expect(error).toBeInstanceOf(GovBRAuthError);
     const authError = error as GovBRAuthError;
     expect(authError.code).toBe('API_ERROR');
+    expect(authError.providerCode).toBe('invalid_grant');
     expect(authError.statusCode).toBe(400);
     expect(authError.message).toBe('Código expirado');
     expect(authError.responseData).toEqual({
       error: 'invalid_grant',
       error_description: 'Código expirado'
     });
+  });
+
+  it('reads the "erro_description" spelling used in parts of the GOV.BR docs', async () => {
+    server.use(
+      http.post('https://sso.staging.acesso.gov.br/token', () =>
+        HttpResponse.json({ error: '401', erro_description: 'Bad credentials' }, { status: 401 })
+      )
+    );
+
+    const error = await new AuthService(CONFIG)
+      .getTokens('code', 'verifier')
+      .catch((e: unknown) => e);
+    expect((error as GovBRAuthError).message).toBe('Bad credentials');
   });
 });
 
@@ -194,6 +217,28 @@ describe('confiabilidades', () => {
     expect(urls.every((u) => u.includes('response-type=ids'))).toBe(true);
     expect(urls[0]).toContain('/contas/11111111111/niveis');
     expect(urls[1]).toContain('/contas/11111111111/confiabilidades');
+  });
+
+  it('accepts a formatted CPF and rejects anything that is not 11 digits', async () => {
+    let requestUrl = '';
+    server.use(
+      http.get(
+        'https://api.staging.acesso.gov.br/confiabilidades/v3/contas/:cpf/confiabilidades',
+        ({ request }) => {
+          requestUrl = request.url;
+          return HttpResponse.json([]);
+        }
+      )
+    );
+
+    const auth = new AuthService(CONFIG);
+    await auth.getConfiabilidadeSelos('access-token', '111.111.111-11');
+    expect(requestUrl).toContain('/contas/11111111111/confiabilidades');
+
+    for (const bad of ['123', '11111111111/../../x', '1111111111a', '']) {
+      const error = await auth.getConfiabilidadeSelos('access-token', bad).catch((e: unknown) => e);
+      expect((error as GovBRAuthError).code).toBe('INVALID_CPF');
+    }
   });
 });
 

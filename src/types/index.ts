@@ -246,3 +246,101 @@ export interface ProcuracaoHistoricoAcessoResponse {
   /** Generated history entry ID / ID do registro de histórico gerado */
   id: number;
 }
+/**
+ * Reliability level as reported in the id_token (reliability_info.level).
+ * Nível de confiabilidade conforme informado no id_token (reliability_info.level).
+ */
+export type ReliabilityLevel = 'bronze' | 'silver' | 'gold';
+
+/**
+ * Reliability information embedded in the id_token when the
+ * govbr_confiabilidades_idtoken scope is requested.
+ *
+ * Informações de confiabilidade embutidas no id_token quando o escopo
+ * govbr_confiabilidades_idtoken é solicitado.
+ */
+export interface ReliabilityInfo {
+  /** Account level / Nível da conta */
+  level: ReliabilityLevel;
+  /** Trust seals held by the account / Selos de confiabilidade da conta */
+  reliabilities: Array<{
+    /** Seal ID, e.g. "801" / ID do selo, ex: "801" */
+    id: string;
+    /** Last update, e.g. "2025-07-02T14:17:16.001-0300" / Última atualização */
+    updatedAt: string;
+  }>;
+}
+
+/**
+ * Claims of the GOV.BR id_token.
+ * Claims do id_token do GOV.BR.
+ */
+export interface IdTokenClaims {
+  /** User's CPF / CPF do usuário */
+  sub: string;
+  /** User's CPF / CPF do usuário */
+  preferred_username?: string;
+  /** Issuer / Emissor */
+  iss: string;
+  /** Audience (client ID) / Audiência (client ID) */
+  aud: string | string[];
+  /** Expiration (epoch seconds) / Expiração (segundos epoch) */
+  exp: number;
+  /** Issued at (epoch seconds) / Emitido em (segundos epoch) */
+  iat: number;
+  /** Authentication time (epoch seconds) / Momento da autenticação (segundos epoch) */
+  auth_time?: number;
+  /** Nonce sent on the authorization request / Nonce enviado na requisição de autorização */
+  nonce?: string;
+  /** Token ID / ID do token */
+  jti?: string;
+  /** Granted scopes / Escopos concedidos */
+  scope?: string | string[];
+  /** Authentication methods used / Métodos de autenticação utilizados */
+  amr?: string[];
+  /** User's full name / Nome completo do usuário */
+  name?: string;
+  /** User's social name / Nome social do usuário */
+  social_name?: string;
+  /** Email (only when verified) / Email (somente quando verificado) */
+  email?: string;
+  /** Email verified — GOV.BR may send it as a string / Email verificado — o GOV.BR pode enviá-lo como string */
+  email_verified?: boolean | 'true' | 'false';
+  /** Phone (only when verified) / Telefone (somente quando verificado) */
+  phone_number?: string;
+  /** Phone verified — GOV.BR may send it as a string / Telefone verificado — o GOV.BR pode enviá-lo como string */
+  phone_number_verified?: boolean | 'true' | 'false';
+  /** Profile page URL / URL da página de perfil */
+  profile?: string;
+  /** Protected picture URL (fetch with the access token) / URL protegida da foto (busque com o access token) */
+  picture?: string;
+  /** Reliability info / Informações de confiabilidade */
+  reliability_info?: ReliabilityInfo;
+  /** CNPJ (only for PJ digital certificate logins) / CNPJ (somente em login com certificado PJ) */
+  cnpj?: string;
+  /** Company name from the PJ certificate / Razão social do certificado PJ */
+  cnpj_certificate_name?: string;
+  [claim: string]: unknown;
+}
+
+/**
+ * Options for id_token verification.
+ * Opções para verificação do id_token.
+ */
+export interface VerifyIdTokenOptions {
+  /**
+   * Nonce returned by generateAuthorizationUrl (persisted in session). Required.
+   * Nonce retornado por generateAuthorizationUrl (persistido em sessão). Obrigatório.
+   */
+  nonce: string;
+  /**
+   * Expected audience. Defaults to the configured clientId.
+   * Audiência esperada. Padrão: o clientId configurado.
+   */
+  audience?: string;
+  /**
+   * Allowed clock skew in seconds. Defaults to 60.
+   * Tolerância de relógio em segundos. Padrão: 60.
+   */
+  clockTolerance?: number;
+}
