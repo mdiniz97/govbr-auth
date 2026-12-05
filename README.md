@@ -13,7 +13,9 @@ Uma biblioteca em TypeScript/JavaScript para integração com os serviços de au
 - 🔒 Implementação PKCE para segurança aprimorada
 - 🌐 Suporte a ambientes de homologação e produção
 - 🔄 Gerenciamento completo do fluxo OAuth 2.0 e OpenID Connect
-- 🌟 Níveis de confiabilidade e selos
+- 🛡️ Validação do id_token (assinatura RS256, emissor, audiência, expiração e nonce)
+- 🌟 Níveis de confiabilidade, selos e catálogo de selos
+- 🏢 Empresas vinculadas ao CPF (`govbr_empresa`) e certificado digital usado no login
 - 📜 Procuração Eletrônica (consulta e registro de acessos)
 - 📡 Gerenciamento de requisições com Axios
 
@@ -192,73 +194,75 @@ const profile = {
 
 > ⚠️ **Obsoleto.** O GOV.BR informa que novas integrações não devem usar esta API. Use `reliability_info` do id_token (`verifyIdToken`) ou `getConfiabilidadeSelos()`.
 
-Obtém e verifica os níveis de confiabilidade do usuário.
+A API retorna ids no formato `"2 (Prata)"`. Use `parseConfiabilidadeId()` para obter o número.
 
 ```typescript
-// Verificação de nível mínimo de segurança
-const niveis = await auth.getConfiabilidadeNiveis(accessToken, userInfo.sub);
-
-const nivelMinimo = {
-  bronze: niveis.some((n) => n.id === 'bronze'),
-  prata: niveis.some((n) => n.id === 'prata'),
-  ouro: niveis.some((n) => n.id === 'ouro')
-};
-
-// Exemplo de middleware de autorização
-function requireTrustLevel(level) {
-  return async (req, res, next) => {
-    const niveis = await auth.getConfiabilidadeNiveis(
-      req.session.accessToken,
-      req.session.user.sub
-    );
-
-    if (!niveis.some((n) => n.id === level)) {
-      return res.status(403).json({
-        error: 'Nível de confiabilidade insuficiente'
-      });
-    }
-
-    next();
-  };
-}
-
-// Uso do middleware
-app.get('/area-segura', requireTrustLevel('prata'), (req, res) => {
-  res.json({ message: 'Acesso autorizado' });
-});
+const niveis = await auth.getConfiabilidadeNiveis(accessToken, cpf);
+const temPrata = niveis.some((n) => parseConfiabilidadeId(n.id) === NIVEIS.PRATA);
 ```
 
 ##### `getConfiabilidadeSelos()`
 
-Obtém e verifica os selos de confiabilidade do usuário.
+Obtém os selos de confiabilidade do usuário. A API retorna ids no formato `"801 (certificado_digital)"`; o id_token traz só `"801"`. `getSeloInfo()` aceita os dois.
 
 ```typescript
-// Verificação de selos específicos
-const selos = await auth.getConfiabilidadeSelos(accessToken, userInfo.sub);
+import { getSeloInfo, hasMinimumLevel } from 'govbr-auth';
 
-const temCertificadoDigital = selos.some((selo) => selo.id === 'certificado_digital');
+const selos = await auth.getConfiabilidadeSelos(accessToken, cpf);
+const temCertificadoDigital = selos.some((s) => getSeloInfo(s.id)?.nome === 'certificado_digital');
 
-// Exemplo de verificação múltipla
-const verificacoes = {
-  certificadoDigital: selos.some((s) => s.id === 'certificado_digital'),
-  validacaoBiometrica: selos.some((s) => s.id === 'validacao_biometrica'),
-  validacaoFacial: selos.some((s) => s.id === 'validacao_facial'),
-  bancoCadastrado: selos.some((s) => s.id === 'banco_cadastrado')
-};
+// Middleware de nível mínimo usando o id_token verificado
+function requireLevel(minimo) {
+  return (req, res, next) => {
+    if (!hasMinimumLevel(req.session.claims.reliability_info?.level, minimo)) {
+      // Mandar o usuário ao catálogo para elevar o nível
+      return res.redirect(auth.generateCatalogoConfiabilidadesUrl({ niveis: [NIVEIS.PRATA] }));
+    }
+    next();
+  };
+}
 
-// Exemplo de uso em rota protegida
-app.post('/assinatura-digital', async (req, res) => {
-  const selos = await auth.getConfiabilidadeSelos(req.session.accessToken, req.session.user.sub);
+app.get('/area-segura', requireLevel('silver'), handler);
+```
 
-  if (!selos.some((s) => s.id === 'certificado_digital')) {
-    return res.status(403).json({
-      error: 'Certificado digital necessário'
-    });
-  }
+O catálogo completo está em `SELOS` (id, nome, nível e se foi descontinuado).
 
-  // Processa a assinatura digital
+##### `generateCatalogoConfiabilidadesUrl()`
+
+Monta a URL do catálogo de selos, onde o usuário eleva o nível da conta. `match: 'all'` (padrão) exige todos os níveis (`niveis=2,3`); `match: 'any'` exige um deles (`niveis=(2/3)`).
+
+```typescript
+const url = auth.generateCatalogoConfiabilidadesUrl({
+  niveis: [NIVEIS.PRATA, NIVEIS.OURO],
+  match: 'any'
 });
 ```
+
+##### `getUserPicture()`
+
+Obtém a foto do usuário em Base64 (a URL em `picture` é protegida e exige o access token).
+
+```typescript
+const base64 = await auth.getUserPicture(accessToken);
+```
+
+##### `getEmpresas()` / `getParticipanteEmpresa()`
+
+Requerem o escopo `govbr_empresa`.
+
+```typescript
+const auth = new GovBRAuth({ ...config, scopes: [...DEFAULT_SCOPES, SCOPES.EMPRESA] });
+
+const empresas = await auth.getEmpresas(accessToken, cpf);
+// [{ cnpj, razaoSocial, dataCriacao }]
+
+const participante = await auth.getParticipanteEmpresa(accessToken, empresas[0].cnpj, cpf);
+// participante.atuacao: 'SOCIO' | 'CONTADOR' | 'REPRESENTANTE_LEGAL' | 'COLABORADOR' | 'NAO_ATUANTE'
+```
+
+##### `getCertificadoInfo()`
+
+Requer o escopo `govbr_recupera_certificadox509`. Retorna `{ provider?, amr, certificate, type }`, com `type` `'device'` (A1/A3) ou `'cloud'`.
 
 ##### `getProcuracoes()`
 
@@ -348,7 +352,12 @@ app.get('/pos-logout', (req, res) => {
    - Use variáveis de ambiente
    - Rotacione segredos periodicamente
 
-5. **Sessões**
+5. **Requisitos do GOV.BR**
+
+   - Em apps mobile, não use WebView: abra o login no navegador do sistema
+   - Credenciais de produção exigem domínio oficial de governo (Portaria SGD/MGI nº 7.076/2024)
+
+6. **Sessões**
    - Implemente timeouts adequados
    - Permita apenas uma sessão por usuário
    - Monitore tentativas de login suspeitas
